@@ -159,8 +159,11 @@ int get_config_bytes_total();
  * This will return 0 for yes and LC_ERROR_UNSUPP otherwise.
  *
  * is_config_dump_supported() is only certain after get_identity(): a
- * remote that refuses its config region then (a Harmony 1000, which takes
- * a config but never hands one back, in Safe Mode too) answers no.
+ * remote that refuses its config region then answers no, unless its config
+ * can be fetched another way. A Harmony 1000 takes a config but never hands
+ * one back by region, in Safe Mode too; read_config_from_remote() fetches
+ * the file it was written to from its FTP server instead (over the usbnet
+ * link, logged in with the platform's factory password).
  */
 int is_config_dump_supported();
 int is_config_update_supported();

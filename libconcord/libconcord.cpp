@@ -609,7 +609,8 @@ int is_config_dump_supported()
     // A remote that refused its config region during get_identity() takes a
     // config but does not hand one back (a Harmony 1000). Before identify,
     // nothing is known, and the answer stays yes.
-    return ri.config_unreadable ? LC_ERROR_UNSUPP : 0;
+    // ...unless its FTP server hands over the file it was written to.
+    return ri.config_unreadable && !ri.config_ftp_password ? LC_ERROR_UNSUPP : 0;
 }
 
 int is_config_update_supported()
@@ -803,6 +804,7 @@ int _get_identity(lc_callback cb, void *cb_arg, uint32_t cb_stage)
     int err;
     // Only the remote identified now decides this, not one identified before.
     ri.config_unreadable = false;
+    ri.config_ftp_password = NULL;
     if ((err = rmt->GetIdentity(ri, hid_info, cb, cb_arg, cb_stage))) {
         // Which step it was is in the trace; what went wrong, here.
         debug("identifying the remote failed: %s", lc_strerror(err));
@@ -1025,6 +1027,12 @@ int set_time(lc_callback cb, void *cb_arg)
  * CONFIG-RELATED
  */
 
+/*
+ * Where a Harmony 1000 keeps the file its region 4 was written to: client_mgr's
+ * CONFIG_PATH ($CONFIGHOME/Config.EzHex, /etc/profile).
+ */
+static const char * const usbnet_config_path = "/usr/appl/config/Config.EzHex";
+
 int read_config_from_remote(uint8_t **out, uint32_t *size, lc_callback cb,
                             void *cb_arg)
 {
@@ -1034,9 +1042,28 @@ int read_config_from_remote(uint8_t **out, uint32_t *size, lc_callback cb,
         return LC_ERROR_INVALID_CONFIG;
     }
 
-    // Asked and refused once already (see is_config_dump_supported()).
+    // Asked and refused once already (see is_config_dump_supported()). A
+    // Harmony 1000 hands over the file its region 4 was written to over FTP.
     if (ri.config_unreadable) {
-        return LC_ERROR_UNSUPP;
+        if (!ri.config_ftp_password) {
+            return LC_ERROR_UNSUPP;
+        }
+        std::vector<uint8_t> file;
+        if ((err = UsbLan_GetFile("root", ri.config_ftp_password,
+                                  usbnet_config_path, file, cb,
+                                  cb_arg ? cb_arg : (void *)true,
+                                  LC_CB_STAGE_READ_CONFIG))) {
+            return err == LC_ERROR_UNSUPP || err == LC_ERROR_CONNECT
+                ? err : LC_ERROR_READ;
+        }
+        if (file.empty()) {
+            return LC_ERROR_READ;
+        }
+        *size = file.size();
+        *out = new uint8_t[*size];
+        memcpy(*out, &file[0], *size);
+        ri.config_bytes_used = *size;
+        return 0;
     }
 
     if (!cb_arg) {

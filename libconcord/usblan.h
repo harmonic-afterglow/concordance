@@ -21,6 +21,9 @@
 #ifndef USBLAN_H
 #define USBLAN_H
 
+#include <vector>
+
+#include "libconcord.h"
 #include "lc_internal.h"
 
 int InitializeUsbLan(void);
@@ -29,5 +32,20 @@ int FindUsbLanRemote(void);
 int UsbLan_Write(unsigned int len, uint8_t *data);
 int UsbLan_Read(unsigned int &len, uint8_t *data);
 int GetXMLUserRFSetting(char **data);
+
+/*
+ * Fetch `path` from the remote's FTP server over the transport FindUsbLanRemote()
+ * chose, logged in as `user`/`password`, into `out`. For what the region protocol
+ * will not hand back: a Harmony 1000 is written its configuration but never reads
+ * it out, while its ftpd serves the file it was written to.
+ *
+ * One login attempt only: a remote whose ftpd sees repeated wrong logins stops
+ * answering until it restarts. Returns 0, LC_ERROR_CONNECT when nothing answers
+ * on the FTP port, LC_ERROR_UNSUPP when the login is refused, LC_ERROR_READ when
+ * the file cannot be fetched, or a network error.
+ */
+int UsbLan_GetFile(const char *user, const char *password, const char *path,
+                   std::vector<uint8_t> &out, lc_callback cb, void *cb_arg,
+                   uint32_t cb_stage);
 
 #endif

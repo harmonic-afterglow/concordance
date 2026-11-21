@@ -1072,8 +1072,8 @@ int main(int argc, char *argv[])
     }
 
     /*
-     * Only identify can tell some remotes apart: a Harmony 1000 takes a config
-     * but never hands one back, in Safe Mode too.
+     * Only identify can tell some remotes apart: one that takes a config but
+     * never hands one back by region. (A Harmony 1000's is fetched over FTP.)
      */
     if (mode == MODE_DUMP_CONFIG && is_config_dump_supported()) {
         fprintf(stderr, "Sorry, this remote does not let its configuration be"

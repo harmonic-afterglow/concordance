@@ -134,6 +134,9 @@ struct TRemoteInfo {
     /* the remote refused its config region when identify asked: it can be
        written but not read back (a Harmony 1000) */
     bool config_unreadable;
+    /* ...but its FTP server hands over the file it was written to, logged in
+       as root with this factory password (NULL: no known way) */
+    const char *config_ftp_password;
     /* usbnet only from here down */
     uint8_t num_regions;
     uint8_t *region_ids;

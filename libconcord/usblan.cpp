@@ -21,8 +21,12 @@
 
 #include "usblan.h"
 
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <string>
 #include <fcntl.h>
 
 #ifdef _WIN32
@@ -399,4 +403,293 @@ int GetXMLUserRFSetting(char **data)
     buf[len] = '\0';
 
     return HttpBody(buf, data);
+}
+
+
+/*
+ * FTP, for a file the region protocol will not hand back (UsbLan_GetFile in
+ * usblan.h). Passive mode, binary, one file: the remote's ftpd (QNX) answers a
+ * PASV with its own address, which is the only peer there is, so only the port
+ * is taken from the reply.
+ */
+namespace {
+
+const uint16_t ftp_port = 21;
+const unsigned int ftp_timeout_ms = 30000;
+
+struct FtpStream {
+    int conn;          // a usbnet link connection, or -1
+    SOCKET sock;       // a socket, or INVALID_SOCKET
+};
+
+int StreamOpen(uint16_t port, FtpStream &s)
+{
+    s.conn = -1;
+    s.sock = INVALID_SOCKET;
+#ifdef HAVE_USBNET_LINK
+    if (transport == TRANSPORT_LINK) {
+        int conn = UsbNetLink_Connect(port, link_connect_timeout_ms);
+        if (conn < 0)
+            return -conn;
+        s.conn = conn;
+        return 0;
+    }
+#endif
+    hostent *addr = gethostbyname(remote_ip_address);
+    if (!addr) {
+        report_net_error("gethostbyname()");
+        return LC_ERROR_OS_NET;
+    }
+    sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    memcpy(&(sa.sin_addr), addr->h_addr, addr->h_length);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port);
+    s.sock = socket(sa.sin_family, SOCK_STREAM, 0);
+    if (s.sock == INVALID_SOCKET) {
+        report_net_error("socket()");
+        return LC_ERROR_OS_NET;
+    }
+#ifdef _WIN32
+    DWORD timeout = ftp_timeout_ms;
+#else
+    struct timeval timeout;
+    timeout.tv_sec = ftp_timeout_ms / 1000;
+    timeout.tv_usec = 0;
+#endif
+    setsockopt(s.sock, SOL_SOCKET, SO_RCVTIMEO,
+               reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    if (connect(s.sock, (struct sockaddr*)&sa, sizeof(sa))) {
+        report_net_error("connect()");
+        closesocket(s.sock);
+        s.sock = INVALID_SOCKET;
+        return LC_ERROR_CONNECT;
+    }
+    return 0;
+}
+
+int StreamSend(FtpStream &s, const std::string &text)
+{
+#ifdef HAVE_USBNET_LINK
+    if (s.conn >= 0)
+        return UsbNetLink_Send(s.conn,
+            reinterpret_cast<const uint8_t*>(text.data()), text.size());
+#endif
+    size_t sent = 0;
+    while (sent < text.size()) {
+        int n = send(s.sock, text.data() + sent, text.size() - sent, 0);
+        if (n == SOCKET_ERROR) {
+            report_net_error("send()");
+            return LC_ERROR_OS_NET;
+        }
+        sent += n;
+    }
+    return 0;
+}
+
+/* `len` in: room in `buf`; out: bytes read, 0 when the remote closed. */
+int StreamRecv(FtpStream &s, uint8_t *buf, unsigned int &len)
+{
+#ifdef HAVE_USBNET_LINK
+    if (s.conn >= 0)
+        return UsbNetLink_Recv(s.conn, buf, len, ftp_timeout_ms);
+#endif
+    int n = recv(s.sock, reinterpret_cast<char*>(buf), len, 0);
+    if (n == SOCKET_ERROR) {
+        report_net_error("recv()");
+        len = 0;
+        return LC_ERROR_OS_NET;
+    }
+    len = n;
+    return 0;
+}
+
+void StreamClose(FtpStream &s)
+{
+#ifdef HAVE_USBNET_LINK
+    if (s.conn >= 0)
+        UsbNetLink_Disconnect(s.conn);
+#endif
+    if (s.sock != INVALID_SOCKET)
+        closesocket(s.sock);
+    s.conn = -1;
+    s.sock = INVALID_SOCKET;
+}
+
+/*
+ * One reply: "NNN text", or several lines "NNN-..." ending with "NNN text".
+ * `pending` keeps what arrived after it for the next reply.
+ */
+int FtpReply(FtpStream &s, std::string &pending, int &code, std::string &text)
+{
+    code = 0;
+    text.clear();
+    for (;;) {
+        size_t eol;
+        while ((eol = pending.find("\r\n")) != std::string::npos) {
+            std::string line = pending.substr(0, eol);
+            pending.erase(0, eol + 2);
+            text += line + "\n";
+            if (line.size() >= 4 && isdigit((unsigned char)line[0])
+                && isdigit((unsigned char)line[1])
+                && isdigit((unsigned char)line[2]) && line[3] == ' ') {
+                const int this_code = atoi(line.substr(0, 3).c_str());
+                if (code == 0 || this_code == code) {
+                    code = this_code;
+                    debug("ftp: %s", line.c_str());
+                    return 0;
+                }
+            } else if (code == 0 && line.size() >= 4 && line[3] == '-') {
+                code = atoi(line.substr(0, 3).c_str());
+            }
+        }
+        uint8_t buf[1024];
+        unsigned int len = sizeof(buf);
+        int err = StreamRecv(s, buf, len);
+        if (err)
+            return err;
+        if (len == 0)
+            return LC_ERROR_READ;           // closed in the middle of a reply
+        pending.append(reinterpret_cast<char*>(buf), len);
+    }
+}
+
+int FtpCommand(FtpStream &s, std::string &pending, const std::string &command,
+               int &code, std::string &text)
+{
+    debug("ftp> %s", command.compare(0, 5, "PASS ") == 0 ? "PASS ..."
+                                                          : command.c_str());
+    int err = StreamSend(s, command + "\r\n");
+    if (err)
+        return err;
+    return FtpReply(s, pending, code, text);
+}
+
+/* The port of a "227 Entering Passive Mode (h1,h2,h3,h4,p1,p2)" reply. */
+int PassivePort(const std::string &text)
+{
+    size_t open = text.find('(');
+    unsigned int n[6];
+    if (open == std::string::npos
+        || sscanf(text.c_str() + open + 1, "%u,%u,%u,%u,%u,%u", &n[0], &n[1],
+                  &n[2], &n[3], &n[4], &n[5]) != 6
+        || n[4] > 255 || n[5] > 255) {
+        return -1;
+    }
+    return (n[4] << 8) | n[5];
+}
+
+}  // namespace
+
+int UsbLan_GetFile(const char *user, const char *password, const char *path,
+                   std::vector<uint8_t> &out, lc_callback cb, void *cb_arg,
+                   uint32_t cb_stage)
+{
+    if (transport == TRANSPORT_NONE)
+        return LC_ERROR_CONNECT;
+    out.clear();
+
+    FtpStream control;
+    int err = StreamOpen(ftp_port, control);
+    if (err) {
+        debug("the remote's FTP server does not answer");
+        return LC_ERROR_CONNECT;
+    }
+    std::string pending, text;
+    int code = 0;
+    uint32_t total = 0;
+    FtpStream data;
+    data.conn = -1;
+    data.sock = INVALID_SOCKET;
+    uint32_t cb_count = 0;
+
+    do {
+        if ((err = FtpReply(control, pending, code, text)))
+            break;
+        if (code != 220) {
+            err = LC_ERROR_CONNECT;
+            break;
+        }
+        if ((err = FtpCommand(control, pending, std::string("USER ") + user,
+                              code, text)))
+            break;
+        if (code == 331) {
+            if ((err = FtpCommand(control, pending,
+                                  std::string("PASS ") + password, code, text)))
+                break;
+        }
+        if (code != 230) {
+            debug("the remote refused the FTP login");
+            err = LC_ERROR_UNSUPP;
+            break;
+        }
+        if ((err = FtpCommand(control, pending, "TYPE I", code, text)))
+            break;
+        if (code != 200) {
+            err = LC_ERROR_READ;
+            break;
+        }
+        // The size, for progress; a server without SIZE still sends the file.
+        if ((err = FtpCommand(control, pending, std::string("SIZE ") + path,
+                              code, text)))
+            break;
+        if (code == 213)
+            total = strtoul(text.c_str() + 4, NULL, 10);
+        if ((err = FtpCommand(control, pending, "PASV", code, text)))
+            break;
+        const int port = code == 227 ? PassivePort(text) : -1;
+        if (port <= 0) {
+            debug("no passive port in the reply");
+            err = LC_ERROR_READ;
+            break;
+        }
+        if ((err = StreamOpen(port, data)))
+            break;
+        if ((err = FtpCommand(control, pending, std::string("RETR ") + path,
+                              code, text)))
+            break;
+        if (code != 150 && code != 125) {
+            debug("the remote will not send %s", path);
+            err = LC_ERROR_READ;
+            break;
+        }
+        if (cb)
+            cb(cb_stage, cb_count++, 0, total, LC_CB_COUNTER_TYPE_BYTES,
+               cb_arg, NULL);
+        std::vector<uint8_t> buf(65536);
+        for (;;) {
+            unsigned int len = buf.size();
+            if ((err = StreamRecv(data, &buf[0], len)))
+                break;
+            if (len == 0)
+                break;                      // the server closed: all sent
+            out.insert(out.end(), buf.begin(), buf.begin() + len);
+            if (cb)
+                cb(cb_stage, cb_count++, out.size(),
+                   total > out.size() ? total : out.size(),
+                   LC_CB_COUNTER_TYPE_BYTES, cb_arg, NULL);
+        }
+        StreamClose(data);
+        if (err)
+            break;
+        if ((err = FtpReply(control, pending, code, text)))
+            break;
+        if (code != 226 && code != 250) {
+            err = LC_ERROR_READ;
+            break;
+        }
+        if (total && out.size() != total) {
+            debug("got %u bytes of %u", (unsigned int)out.size(), total);
+            err = LC_ERROR_READ;
+            break;
+        }
+        debug("fetched %s: %u bytes", path, (unsigned int)out.size());
+        FtpCommand(control, pending, "QUIT", code, text);
+    } while (false);
+
+    StreamClose(data);
+    StreamClose(control);
+    if (err)
+        out.clear();
+    return err;
 }

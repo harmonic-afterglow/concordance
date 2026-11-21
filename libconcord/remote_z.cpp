@@ -1100,6 +1100,24 @@ int CRemoteZ_Base::Reset(uint8_t kind)
     return 0;
 }
 
+/*
+ * The root password of a usbnet remote's telnet and FTP servers, for the remotes
+ * whose config cannot be read by region: the platform's codename. It is the DES
+ * hash in the boot image's /etc/shadow, the same in every firmware version and in
+ * Safe Mode (/etc is read-only), and confirmed on a real remote. NULL: unknown.
+ */
+static const char *config_ftp_password(uint8_t skin)
+{
+    switch (skin) {
+    case 49:    // Harmony 1000
+    case 52:    // Harmony 1000i
+    case 53:    // Harmony 1000 (Europe)
+        return "cognac";
+    default:
+        return NULL;
+    }
+}
+
 int CRemoteZ_Base::GetIdentity(TRemoteInfo &ri, THIDINFO &hid, lc_callback cb,
                                void *cb_arg, uint32_t cb_stage)
 {
@@ -1197,6 +1215,9 @@ int CRemoteZ_Base::GetIdentity(TRemoteInfo &ri, THIDINFO &hid, lc_callback cb,
         // Written, never read: a Harmony 1000's firmware reads out only its
         // Z-Wave regions, in Safe Mode too. is_config_dump_supported() says so.
         ri.config_unreadable = true;
+        // Its FTP server serves the file region 4 was written to, logged in as
+        // root with the platform's factory password, the same in every image.
+        ri.config_ftp_password = config_ftp_password(ri.skin);
     }
 
     // Everything below only goes into the post to Logitech's website (web.cpp),
