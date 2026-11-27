@@ -1033,6 +1033,9 @@ int set_time(lc_callback cb, void *cb_arg)
  */
 static const char * const usbnet_config_path = "/usr/appl/config/Config.EzHex";
 
+/* More than any region has: a Harmony 900's largest, Region 12, is 7 MB. */
+static const uint32_t REGION_READ_ROOM = 32 * 1024 * 1024;
+
 int read_config_from_remote(uint8_t **out, uint32_t *size, lc_callback cb,
                             void *cb_arg)
 {
@@ -1070,14 +1073,26 @@ int read_config_from_remote(uint8_t **out, uint32_t *size, lc_callback cb,
         cb_arg = (void *)true;
     }
 
-    // For zwave-hid remotes, need to read the config once to get the size
-    // For usbnet we do this in GetIdentity, but for hid it takes too long
+    // A zwave-hid remote (the 890 family) says how big its config is only as
+    // the read starts, so it is read once into room for any region. Measuring
+    // it first read the whole region twice - three minutes on an 890 - and the
+    // region can grow between the two: an 890's grew 45 bytes, and the second
+    // read stopped at the end of a buffer cut to the first.
     if (is_z_remote() && !is_usbnet_remote()) {
+        uint8_t *buf = new uint8_t[REGION_READ_ROOM];
+        uint32_t got = REGION_READ_ROOM;
         if ((err = ((CRemoteZ_HID*)rmt)->ReadRegion(
-                      REGION_USER_CONFIG, ri.config_bytes_used, NULL, cb,
-                      cb_arg, LC_CB_STAGE_READ_CONFIG))) {
-            return err;
+                      REGION_USER_CONFIG, got, buf, cb, cb_arg,
+                      LC_CB_STAGE_READ_CONFIG))) {
+            delete[] buf;
+            return err == LC_ERROR_UNSUPP ? err : LC_ERROR_READ;
         }
+        ri.config_bytes_used = got;
+        *size = got;
+        *out = new uint8_t[got ? got : 1];
+        memcpy(*out, buf, got);
+        delete[] buf;
+        return 0;
     }
 
     // A usbnet remote's size comes from GetIdentity, and the remote rewrites
@@ -1569,9 +1584,6 @@ int read_firmware_from_remote(uint8_t **out, uint32_t *size, lc_callback cb,
  * REGIONS - read or write one whole region on a usbnet remote (900, 1000,
  * 1100), and read a firmware package's files. See libconcord.h.
  */
-/* More than any region has: a Harmony 900's largest, Region 12, is 7 MB. */
-static const uint32_t REGION_READ_ROOM = 32 * 1024 * 1024;
-
 int get_region_count()
 {
     return (rmt && is_usbnet_remote()) ? ri.num_regions : 0;
