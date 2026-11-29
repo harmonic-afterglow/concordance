@@ -26,6 +26,15 @@ namespace remote_z
 
 Base::Status Base::check(const std::vector<uint8_t> &data)
 {
+    /*
+     * When nothing was received the remote answers with the status alone: four bytes,
+     * 20 <command> 02 00 (an 1100 learning nothing in its ten seconds). That is a
+     * timeout, not a reply too short to read.
+     */
+    if (data.size() >= 4 && data[0] == 0x20 && data[1] == getProtoclCmd() &&
+        static_cast<ProtocolStatus>(data[2]) == ProtocolStatus::TIMEOUT) {
+        return Status::ERR_TIMEOUT;
+    }
     if (data.size() < getHeaderMinSize()) return Status::ERR_SIZE;
     if ((data[0] != 0x20) || (data[1] != getProtoclCmd()) ||
         (data[3] != getProtocolRespByte3())) {

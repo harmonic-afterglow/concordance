@@ -384,6 +384,11 @@ need to wait a few additional seconds for your remote to be fully connected.";
             "Received IR signal is too long - release key earlier";
             break;
 
+        case LC_ERROR_IR_TIMEOUT:
+            return
+            "No IR signal received - point the other remote at the Harmony and try again";
+            break;
+
         case LC_ERROR_CANCELLED:
             return "Cancelled";
             break;
