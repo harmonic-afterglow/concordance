@@ -44,6 +44,10 @@ int find_config_binary(uint8_t *config, uint32_t config_size,
         return LC_ERROR;
 
     *binary_ptr += 2;
+    if (*binary_ptr > config + config_size) {
+        debug("nothing after </INFORMATION>");
+        return LC_ERROR;
+    }
     *binary_size = config_size - (*binary_ptr - config);
 
     // Limit tag searches to XML portion
@@ -67,7 +71,7 @@ int find_config_binary(uint8_t *config, uint32_t config_size,
     string s;
     err = GetTag("CHECKSUM", config, config_size, n, &s);
     if (err != 0)
-        return err;
+        return LC_ERROR;
     const uint8_t checksum = atoi(s.c_str());
 
     // Calculate checksum
@@ -88,6 +92,24 @@ int find_config_binary(uint8_t *config, uint32_t config_size,
     return 0;
 }
 
+void OperationFile::Clear()
+{
+    if (data && data_alloc)
+        delete[] data;
+    if (xml)
+        delete[] xml;
+    data = xml = NULL;
+    data_size = xml_size = 0;
+    data_alloc = false;
+}
+
+/*
+ * A zip Concordance writes or reads: Data.xml or Description.xml, and the one file
+ * it describes. Any other zip - a bare jar, like a Harmony 1000's configuration as the
+ * remote keeps it, or the Region_4.EzHex of its firmware - is not one; it is left for
+ * ReadPlainFile, which refuses it unless it has the XML header in front of it. Taking
+ * such a zip used to leave xml NULL, and ReadAndParseOpFile then crashed reading it.
+ */
 int OperationFile::ReadZipFile(char *file_name)
 {
     struct zip *zip = zip_open(file_name, 0, NULL);
@@ -95,30 +117,52 @@ int OperationFile::ReadZipFile(char *file_name)
         return LC_ERROR;
     }
 
+    int err = 0;
     struct zip_stat stat;
     zip_uint64_t num_entries = zip_get_num_entries(zip, 0);
-    for (zip_uint64_t i = 0; i < num_entries; i++) {
-        zip_stat_index(zip, i, 0, &stat);
-        struct zip_file *file = zip_fopen(zip, stat.name, 0);
-        if ((strcmp(stat.name, "Data.xml") == 0) ||
-            (strcmp(stat.name, "Description.xml") == 0)) {
-            debug("Internal file is %s", stat.name);
-            debug("Size is %lu", stat.size);
-            xml_size = stat.size;
-            xml = new uint8_t[xml_size];
-            zip_fread(file, xml, xml_size);
-            debug("xml is %p, and xmlsize is %d", xml, xml_size);
+    for (zip_uint64_t i = 0; i < num_entries && !err; i++) {
+        if (zip_stat_index(zip, i, 0, &stat) != 0 || !stat.name) {
+            err = LC_ERROR;
+            break;
+        }
+        bool is_xml = (strcmp(stat.name, "Data.xml") == 0) ||
+            (strcmp(stat.name, "Description.xml") == 0);
+        if (is_xml ? xml != NULL : data != NULL) {
+            debug("%s: more than one %s in the zip", stat.name,
+                  is_xml ? "description" : "payload");
+            err = LC_ERROR;
+            break;
+        }
+        struct zip_file *file = zip_fopen_index(zip, i, 0);
+        if (!file) {
+            err = LC_ERROR;
+            break;
+        }
+        uint32_t size = stat.size;
+        uint8_t *buffer = new uint8_t[size ? size : 1];
+        if (zip_fread(file, buffer, size) != (zip_int64_t)size) {
+            delete[] buffer;
+            err = LC_ERROR;
+        } else if (is_xml) {
+            debug("Internal file is %s, size %u", stat.name, size);
+            xml = buffer;
+            xml_size = size;
         } else {
-            data_size = stat.size;
-            data = new uint8_t[data_size];
+            data = buffer;
+            data_size = size;
             data_alloc = true;
-            zip_fread(file, data, data_size);
             debug("data_size is %d", data_size);
         }
         zip_fclose(file);
     }
     zip_close(zip);
-    return 0;
+    if (!err && (!xml || !xml_size)) {
+        debug("a zip with no Data.xml or Description.xml");
+        err = LC_ERROR;
+    }
+    if (err)
+        Clear();
+    return err;
 }
 
 int OperationFile::ReadPlainFile(char *file_name)
@@ -133,17 +177,36 @@ int OperationFile::ReadPlainFile(char *file_name)
 
     debug("file opened");
     uint32_t size = file.getlength();
-    uint8_t *out = new uint8_t[size];
+    uint8_t *out = new uint8_t[size ? size : 1];
     file.read(out, size);
 
     if (file.close() != 0) {
         debug("Failed to close %s\n", file_name);
+        delete[] out;
         return LC_ERROR_OS_FILE;
     }
 
     debug("finding binary bit...");
-    /* Find the config part */
-    find_config_binary(out, size, &data, &data_size);
+    /*
+     * Find the config part. A file whose header declares a payload must hold
+     * exactly that payload: a wrong BINARYDATASIZE or CHECKSUM, or a file cut
+     * short, is refused rather than written. One that declares none (a
+     * connectivity test, a firmware or IR learning file) has no payload.
+     */
+    if (find_config_binary(out, size, &data, &data_size) != 0) {
+        data = NULL;
+        data_size = 0;
+        uint8_t *end, *tag;
+        uint32_t header_size = size;
+        if (GetTag("/INFORMATION", out, size, end) == 0)
+            header_size = end - out;
+        if (GetTag("BINARYDATASIZE", out, header_size, tag) == 0 ||
+            GetTag("CHECKSUM", out, header_size, tag) == 0) {
+            debug("the payload does not match its BINARYDATASIZE or CHECKSUM");
+            delete[] out;
+            return LC_ERROR;
+        }
+    }
 
     xml = out;
     xml_size = size - data_size;
@@ -167,9 +230,9 @@ OperationFile::~OperationFile()
      * allocated unique memory to it, and in those cases, delete it.
      */
     if (data && data_alloc)
-        delete data;
+        delete[] data;
     if (xml)
-        delete xml;
+        delete[] xml;
 }
 
 int _convert_to_binary(string hex, uint8_t *&ptr)
@@ -248,6 +311,10 @@ int OperationFile::ReadAndParseOpFile(char *file_name, int *type)
     if (!is_zip) {
         if ((err = ReadPlainFile(file_name)))
             return LC_ERROR_READ;
+    }
+    if (!xml || !xml_size) {
+        debug("no XML in the file");
+        return LC_ERROR;
     }
 
     /* Determine the file type */

@@ -166,11 +166,12 @@ int GetTag(const char *find, uint8_t* data, uint32_t data_size, uint8_t *&found,
     while (1) {
         // Loop searching for start of tag character
         while (1) {
-            if (*search == '<') {
-                break;
-            }
+            // the end first: the byte at data + data_size is not ours to read
             if (search >= data + data_size) {
                 return -1;
+            }
+            if (*search == '<') {
+                break;
             }
             search++;
         }
@@ -213,11 +214,11 @@ int GetTag(const char *find, uint8_t* data, uint32_t data_size, uint8_t *&found,
 
         // Loop searching for end of tag character
         while (1) {
-            if (*search == tag_end) {
-                break;
-            }
             if (search >= data + data_size) {
                 return -1;
+            }
+            if (*search == tag_end) {
+                break;
             }
             search++;
         }

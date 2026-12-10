@@ -33,6 +33,7 @@ private:
     int ReadPlainFile(char *file_name);
     int ReadZipFile(char *file_name);
     int _ExtractFirmwareBinary();
+    void Clear();
 
 public:
     OperationFile();
