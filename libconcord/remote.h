@@ -110,6 +110,69 @@ struct TArchInfo {
     const char *usb;
 };
 
+/*
+ * Where a remote's configuration area ends: config_base up to `end` is what a
+ * configuration may take (above it lies the remote's own log or state
+ * journal, or a firmware staging copy). `skin` -1 means every skin of the
+ * architecture. See ConfigAreaList in remote_info.h.
+ */
+struct TConfigArea {
+    uint16_t architecture;
+    int skin;
+    uint32_t end;
+};
+
+/*
+ * The sector walk EraseFlash does, without the remote and bounded by the
+ * table. `sectors` is a 0-terminated list of sector boundaries (the first
+ * entry may itself be 0). Sector i runs from sectors[i-1] to sectors[i].
+ *
+ * The span starts at the first boundary at or above `addr` and runs until a
+ * sector ends at or above addr + len, as EraseFlash always did. On success
+ * *first is the index of the end of the first sector (it begins at
+ * sectors[*first - 1]) and *count the number of sectors. Returns 0, or
+ * LC_ERROR_ERASE if the span would leave the table (the old walk read on
+ * past the terminator into whatever followed it in memory).
+ */
+static inline int lc_erase_span(const uint32_t *sectors, uint32_t flash_base,
+                                uint32_t addr, uint32_t len,
+                                uint32_t *first, uint32_t *count)
+{
+    if (!sectors) {
+        return LC_ERROR_ERASE;
+    }
+
+    /* entries before the terminator; index 0 may legitimately be 0 */
+    uint32_t entries = 1;
+    while (sectors[entries] != 0) {
+        entries++;
+    }
+
+    const uint64_t end = (uint64_t)addr + len;
+
+    uint32_t n = 0;
+    while (n < entries && (uint64_t)sectors[n] + flash_base < addr) {
+        n++;
+    }
+    /* start on the NEXT one: it is the end of the first sector */
+    n++;
+    if (n >= entries) {
+        return LC_ERROR_ERASE;
+    }
+
+    uint32_t last = n;
+    while (last < entries && (uint64_t)sectors[last] + flash_base < end) {
+        last++;
+    }
+    if (last >= entries) {
+        return LC_ERROR_ERASE;
+    }
+
+    *first = n;
+    *count = last - n + 1;
+    return 0;
+}
+
 struct TRemoteInfo {
     uint16_t hw_ver_major;
     uint16_t hw_ver_minor;
@@ -161,6 +224,13 @@ struct THarmonyTime {
 
 void setup_ri_pointers(TRemoteInfo &ri);
 void make_serial(uint8_t *ser, TRemoteInfo &ri);
+/*
+ * 0 if a configuration of `size` bytes fits the remote's configuration area,
+ * LC_ERROR_CONFIG_TOO_LARGE if it does not. A remote whose area end is not
+ * known passes (no check). *max, if given, gets the area's size in bytes, or
+ * 0 when it is not known.
+ */
+int config_size_check(const TRemoteInfo &ri, uint32_t size, uint32_t *max);
 int LearnIRInnerLoop(uint32_t *freq, uint32_t **ir_signal,
     uint32_t *ir_signal_length, uint8_t seq);
 uint16_t mh_get_checksum(uint8_t* rd, const uint32_t len);

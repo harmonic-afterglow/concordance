@@ -572,4 +572,95 @@ static const TArchInfo ArchList[]={
 	}
 };
 
+/*
+ * End of the configuration area, per architecture (or per skin where the
+ * skins of one architecture differ). A configuration may take config_base up
+ * to `end`; what lies above belongs to the remote (its log or state journal,
+ * or a firmware staging copy), and the top of the chip is not free space even
+ * though ri.max_config_size counts it.
+ *
+ * Each end is the start of what the remote keeps above its configuration,
+ * read from the log/journal record every configuration image carries
+ * (Logitech-built and ours). That the configuration may not run into that
+ * record's area is the safe reading, not something measured on every model.
+ *
+ * Architectures not listed keep the old behaviour: no size check.
+ *   - arch 2 (745), arch 3 skins other than the 768 (748): no image measured.
+ *   - arch 10 (890 family), 11 (1000/1100), 15 (900): written as regions or
+ *     files through UpdateConfig, nothing is erased by address here.
+ *   - MH remotes (300/200/Link/Touch, the 800): written as files by the
+ *     remote itself, no EraseFlash.
+ */
+static const TConfigArea ConfigAreaList[] = {
+	/* 768: config 0x020000-0x0F0000, state journal from 0x0F0000.
+	   Inferred: whether the config may also use 0x100000 and up is not
+	   known; this is the lower, safe end. 851,968 bytes. */
+	{ 3,	3,	0x0F0000 },
+	/* 659/688/676/670/620 (675 untested): config 0x020000-0x1E0000, state
+	   journal 0x1E0000-0x1FE000. A 1,746,215-byte image ran on a 688;
+	   the journal start as the end is from the image record. 1,835,008
+	   bytes. */
+	{ 7,	-1,	0x1E0000 },
+	/* 880/885/785/720/880 Pro/AV-100: config from 0x020000; Logitech
+	   stages a firmware update at 0x1D0000 (firmware_update_base), log
+	   0x1E0000-0x1FE000. Inferred: the staging copy taken as the end.
+	   1,769,472 bytes (1,835,008 if the staging area may hold config). */
+	{ 8,	-1,	0x1D0000 },
+	/* 5xx/Xbox 360: config 0x820000-0x870000, log from 0x870000.
+	   327,680 bytes. */
+	{ 9,	-1,	0x870000 },
+	/* One: config 0x040000 up to the firmware copy at 0x3D0000.
+	   3,735,552 bytes. */
+	{ 12,	-1,	0x3D0000 },
+	/* 600/650/665/700: config 0x030000-0x1E0000, user log 0x1E0000-0x200000
+	   on a 2 MiB chip (the flash table above says 4096 KiB for 0x15:0x1C;
+	   the real part is 2 MiB). The log start as the end is inferred.
+	   1,769,472 bytes. */
+	{ 14,	-1,	0x1E0000 },
+	{ 0,	0,	0 }
+};
+
+/*
+ * Whether this remote's configuration area is known; if it is, *max gets the
+ * most bytes a configuration may take. Never past the end of the chip as the
+ * flash table gives it (flash_kib 0 = not known, only the area end counts).
+ */
+static inline bool lc_config_area_max(uint16_t architecture, uint8_t skin,
+	uint32_t config_base, uint32_t flash_base, uint32_t flash_kib,
+	uint32_t *max)
+{
+	uint32_t end = 0;
+	for (const TConfigArea *a = ConfigAreaList; a->end; a++) {
+		if (a->architecture == architecture
+		    && (a->skin < 0 || a->skin == skin)) {
+			end = a->end;
+			break;
+		}
+	}
+	if (!end) {
+		return false;
+	}
+	if (flash_kib) {
+		const uint64_t chip_end = (uint64_t)flash_base
+			+ ((uint64_t)flash_kib << 10);
+		if (chip_end < end) {
+			end = (uint32_t)chip_end;
+		}
+	}
+	*max = (end > config_base) ? end - config_base : 0;
+	return true;
+}
+
+/*
+ * 0 if `size` bytes fit, LC_ERROR_CONFIG_TOO_LARGE if not. An unknown area
+ * always passes (the behaviour before the check existed).
+ */
+static inline int lc_config_fits(uint32_t size, bool known, uint32_t max)
+{
+	if (known && size > max) {
+		return LC_ERROR_CONFIG_TOO_LARGE;
+	}
+	return 0;
+}
+
 #endif

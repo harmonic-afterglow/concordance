@@ -175,6 +175,27 @@ void setup_ri_pointers(TRemoteInfo &ri)
             ? &ModelList[ri.skin] : &ModelList[max_model];
 }
 
+int config_size_check(const TRemoteInfo &ri, uint32_t size, uint32_t *max)
+{
+    uint32_t area = 0;
+    bool known = ri.arch && lc_config_area_max(ri.architecture, ri.skin,
+        ri.arch->config_base, ri.arch->flash_base,
+        ri.flash ? ri.flash->size : 0, &area);
+    if (max) {
+        *max = known ? area : 0;
+    }
+    int err = lc_config_fits(size, known, area);
+    if (err) {
+        debug("configuration of %u bytes is larger than the %u-byte "
+              "configuration area (arch %d, skin %d); refused",
+              size, area, ri.architecture, ri.skin);
+    } else if (!known) {
+        debug("no configuration area end known for arch %d, skin %d: "
+              "%u bytes not checked", ri.architecture, ri.skin, size);
+    }
+    return err;
+}
+
 void make_guid(const uint8_t * const in, char*&out)
 {
     char x[48];
@@ -489,28 +510,21 @@ int CRemote::InvalidateFlash(lc_callback cb, void *cb_arg, uint32_t lc_stage)
 int CRemote::EraseFlash(uint32_t addr, uint32_t len,  const TRemoteInfo &ri,
                         lc_callback cb, void *cb_arg, uint32_t cb_stage)
 {
-    const unsigned int *sectors = ri.flash->sectors;
-    const unsigned int flash_base = ri.arch->flash_base;
-
-    const uint32_t end = addr + len;
+    const uint32_t *sectors = ri.flash->sectors;
+    const uint32_t flash_base = ri.arch->flash_base;
 
     int err = 0;
     uint32_t num_sectors = 0;
-
     uint32_t n = 0;
 
-    // skip to where we need to start writing
-    while (sectors[n] + flash_base < addr) {
-        n++;
+    // Which sectors to erase, from the table only: a range that runs past
+    // the table's end is refused before anything is sent to the remote.
+    if ((err = lc_erase_span(sectors, flash_base, addr, len, &n,
+                             &num_sectors))) {
+        debug("erase %06X + %u runs past the %s sector table", addr, len,
+              ri.flash->part);
+        return err;
     }
-    // start on the NEXT one
-    n++;
-
-    num_sectors = n;
-    while (sectors[num_sectors] + flash_base < end) {
-        num_sectors++;
-    }
-    num_sectors -= n - 1;
 
     uint32_t sector_begin = sectors[n-1] + flash_base;
     uint32_t sector_end = sectors[n] + flash_base;
