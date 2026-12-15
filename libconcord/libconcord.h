@@ -44,6 +44,9 @@
 #define LC_ERROR_IR_OVERFLOW 17
 #define LC_ERROR_IR_TIMEOUT 18
 #define LC_ERROR_CANCELLED 19
+/* the configuration is larger than the remote's configuration area; nothing
+   was sent to the remote */
+#define LC_ERROR_CONFIG_TOO_LARGE 20
 
 /*
  * Filetypes, used by identity_file()

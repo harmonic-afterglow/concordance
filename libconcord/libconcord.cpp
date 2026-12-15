@@ -392,6 +392,11 @@ need to wait a few additional seconds for your remote to be fully connected.";
         case LC_ERROR_CANCELLED:
             return "Cancelled";
             break;
+
+        case LC_ERROR_CONFIG_TOO_LARGE:
+            return "Configuration is larger than the remote's configuration "
+                   "area";
+            break;
     }
 
     return "Unknown error";
@@ -1134,6 +1139,23 @@ int read_config_from_remote(uint8_t **out, uint32_t *size, lc_callback cb,
     }
 }
 
+/*
+ * Refuse a configuration larger than the remote's configuration area before
+ * anything is sent to the remote. Only the remotes written by flash address
+ * (HID: erase + write at config_base) are checked; Z-Wave and MH remotes take
+ * the configuration whole through UpdateConfig and place it themselves.
+ */
+static int _check_config_size()
+{
+    if (!of) {
+        return LC_ERROR;
+    }
+    if (is_z_remote() || is_mh_remote()) {
+        return 0;
+    }
+    return config_size_check(ri, of->GetDataSize(), NULL);
+}
+
 int _write_config_to_remote(lc_callback cb, void *cb_arg, uint32_t cb_stage)
 {
     int err = 0;
@@ -1148,6 +1170,9 @@ int _write_config_to_remote(lc_callback cb, void *cb_arg, uint32_t cb_stage)
                                      of->GetXml())))
             return LC_ERROR_WRITE;
     } else {
+        if ((err = _check_config_size())) {
+            return err;
+        }
         if ((err = rmt->WriteFlash(ri.arch->config_base, of->GetDataSize(),
                                    of->GetData(), ri.protocol, cb, cb_arg,
                                    cb_stage)))
@@ -1365,6 +1390,10 @@ int _erase_config(lc_callback cb, void *cb_arg, uint32_t cb_stage)
 {
     int err = 0;
 
+    if ((err = _check_config_size())) {
+        return err;
+    }
+
     if ((err = rmt->EraseFlash(ri.arch->config_base, of->GetDataSize(),
             ri, cb, cb_arg, cb_stage))) {
         return LC_ERROR_ERASE;
@@ -1402,6 +1431,16 @@ int _update_configuration_mh(lc_callback cb, void *cb_arg)
 
 int _update_configuration_hid(lc_callback cb, void *cb_arg) {
     int err;
+
+    /*
+     * A configuration larger than the remote's configuration area would
+     * be erased and written over what lies above it (the remote's log or
+     * state journal, and past the sector table whatever the walk found).
+     * Refuse it before the remote is touched at all.
+     */
+    if ((err = _check_config_size())) {
+        return err;
+    }
 
     if ((err = prep_config(cb, cb_arg))) {
         return err;
