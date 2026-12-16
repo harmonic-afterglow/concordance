@@ -76,6 +76,7 @@ static size_t out_len = USB_PACKET_LENGTH;
  * Output item, when the descriptor has no report IDs. 0 if it cannot be
  * read or says something else.
  */
+#ifndef _WIN32
 static size_t output_report_length(hid_device *dev)
 {
 #if defined(HID_API_MAKE_VERSION)
@@ -114,6 +115,7 @@ static size_t output_report_length(hid_device *dev)
     (void)dev;
     return 0;
 }
+#endif
 
 void HID_Quiet(bool on)
 {
@@ -239,8 +241,18 @@ int FindRemote(THIDINFO &hid_info)
      */
     out_len = USB_PACKET_LENGTH;
     if (hid_info.prod == "Harmony Bootloader") {
+#ifdef _WIN32
+        /*
+         * Windows gives hidapi a descriptor rebuilt from its own parse, and
+         * WriteFile takes only the report's exact length. hid_write pads a
+         * shorter report up to that length itself, so send the 8 bytes the
+         * boot block's protocol uses and let it.
+         */
+        out_len = 8;
+#else
         size_t len = output_report_length(h_dev);
         out_len = (len && len < USB_PACKET_LENGTH) ? len : 8;
+#endif
     }
     hid_info.orl = out_len;
     hid_info.irl = USB_PACKET_LENGTH;
