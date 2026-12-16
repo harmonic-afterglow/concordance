@@ -60,6 +60,61 @@ hid_device *h_read;
 
 static bool quiet;
 
+/*
+ * The size of the remote's output report: what one HID_WriteReport sends.
+ * 64 on every remote in normal use. A 6xx/7xx remote in Safe Mode
+ * (0400:C359, "Harmony Bootloader") is served by its boot block, whose
+ * report is 8 bytes out and 16 in, with no OUT endpoint: it takes only a
+ * SET_REPORT of exactly 8 bytes and stalls anything else. It answers
+ * GET_VERSION with protocol 0, which already keeps every command within
+ * 8 bytes (see ReadFlash and WriteFlash).
+ */
+static size_t out_len = USB_PACKET_LENGTH;
+
+/*
+ * The output report's size from the report descriptor: the bytes of every
+ * Output item, when the descriptor has no report IDs. 0 if it cannot be
+ * read or says something else.
+ */
+static size_t output_report_length(hid_device *dev)
+{
+#if defined(HID_API_MAKE_VERSION)
+#if HID_API_VERSION >= HID_API_MAKE_VERSION(0, 14, 0)
+    unsigned char desc[HID_API_MAX_REPORT_DESCRIPTOR_SIZE];
+    int n = hid_get_report_descriptor(dev, desc, sizeof(desc));
+    if (n <= 0) {
+        debug("No report descriptor (%d)", n);
+        return 0;
+    }
+    unsigned int size = 0, count = 0, bits = 0;
+    for (int i = 0; i < n; ) {
+        const unsigned char item = desc[i];
+        if (item == 0xFE) {                     // long item: skip it
+            if (i + 1 >= n) break;
+            i += 3 + desc[i + 1];
+            continue;
+        }
+        static const int sizes[4] = { 0, 1, 2, 4 };
+        const int len = sizes[item & 0x03];
+        if (i + 1 + len > n) break;
+        unsigned int value = 0;
+        for (int b = 0; b < len; b++)
+            value |= desc[i + 1 + b] << (8 * b);
+        switch (item & 0xFC) {
+        case 0x74: size = value; break;         // Report Size
+        case 0x94: count = value; break;        // Report Count
+        case 0x84: return 0;                    // Report ID: not this case
+        case 0x90: bits += size * count; break; // Output
+        }
+        i += 1 + len;
+    }
+    return bits / 8;
+#endif
+#endif
+    (void)dev;
+    return 0;
+}
+
 void HID_Quiet(bool on)
 {
     quiet = on;
@@ -177,6 +232,22 @@ int FindRemote(THIDINFO &hid_info)
     wcstombs(s, wide_s, buf_len);
     hid_info.prod = s;
 
+    /*
+     * The boot block of a 6xx/7xx in Safe Mode takes reports of its own
+     * size (8 bytes, from its descriptor when that can be read). Every
+     * other remote is sent 64 bytes, as always.
+     */
+    out_len = USB_PACKET_LENGTH;
+    if (hid_info.prod == "Harmony Bootloader") {
+        size_t len = output_report_length(h_dev);
+        out_len = (len && len < USB_PACKET_LENGTH) ? len : 8;
+    }
+    hid_info.orl = out_len;
+    hid_info.irl = USB_PACKET_LENGTH;
+    if (out_len != USB_PACKET_LENGTH)
+        debug("%s: output reports of %u bytes", hid_info.prod.c_str(),
+              (unsigned int)out_len);
+
     return 0;
 }
 
@@ -184,8 +255,8 @@ int HID_WriteReport(const uint8_t *data)
 {
     uint8_t newdata[USB_PACKET_LENGTH+1];
     newdata[0] = 0x00;
-    memcpy(&newdata[1], data, USB_PACKET_LENGTH);
-    int err = hid_write(h_dev, newdata, USB_PACKET_LENGTH + 1);
+    memcpy(&newdata[1], data, out_len);
+    int err = hid_write(h_dev, newdata, out_len + 1);
     if (err < 0) {
         if (!quiet)
             debug("Failed to write to device: %d (%ls)", err, hid_error(h_dev));
@@ -205,8 +276,8 @@ int HID_WriteReportControl(const uint8_t *data)
 #ifdef LC_HID_OUTPUT_REPORT
     uint8_t newdata[USB_PACKET_LENGTH+1];
     newdata[0] = 0x00;
-    memcpy(&newdata[1], data, USB_PACKET_LENGTH);
-    int err = hid_send_output_report(h_dev, newdata, USB_PACKET_LENGTH + 1);
+    memcpy(&newdata[1], data, out_len);
+    int err = hid_send_output_report(h_dev, newdata, out_len + 1);
     if (err < 0) {
         debug("No SET_REPORT either: %d (%ls)", err, hid_error(h_dev));
         return err;

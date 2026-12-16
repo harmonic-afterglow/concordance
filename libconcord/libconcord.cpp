@@ -1315,11 +1315,18 @@ int write_config_to_file(uint8_t *in, uint32_t size, char *file_name,
          * Build XML
          *    FIXME: Abstract this.
          */
+        /*
+         * <PROTOCOL> names the remote's family, as in Logitech's files. A
+         * 6xx/7xx in Safe Mode talks protocol 0 to us but is architecture 7:
+         * its backup must say 7, or nothing takes it for that remote.
+         */
+        const unsigned int family = (ri.protocol == 0 && ri.architecture > 2)
+            ? ri.architecture : ri.protocol;
         extern const char *config_header;
         char *ch = new char[strlen(config_header) + 200];
         const int chlen = sprintf(
-            ch, config_header, ri.protocol, ri.skin, ri.flash_mfg, ri.flash_id,
-            ri.hw_ver_major, ri.hw_ver_minor, ri.fw_type, ri.protocol, ri.skin,
+            ch, config_header, family, ri.skin, ri.flash_mfg, ri.flash_id,
+            ri.hw_ver_major, ri.hw_ver_minor, ri.fw_type, family, ri.skin,
             ri.flash_mfg, ri.flash_id, ri.hw_ver_major, ri.hw_ver_minor,
             ri.fw_type, ri.config_bytes_used, chk);
         of.write(reinterpret_cast<uint8_t*>(ch), chlen);
