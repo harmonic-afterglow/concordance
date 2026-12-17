@@ -179,6 +179,7 @@ int FindRemote(THIDINFO &hid_info)
     struct hid_device_info *devs, *cur_dev;
     bool found = false;
     h_read = NULL;
+    out_len = USB_PACKET_LENGTH;    // never carried over from a Safe Mode remote
     devs = hid_enumerate(0x0, 0x0);
     cur_dev = devs;
     while (cur_dev) {
@@ -235,12 +236,13 @@ int FindRemote(THIDINFO &hid_info)
     hid_info.prod = s;
 
     /*
-     * The boot block of a 6xx/7xx in Safe Mode takes reports of its own
-     * size (8 bytes, from its descriptor when that can be read). Every
-     * other remote is sent 64 bytes, as always.
+     * The boot block of a 6xx/7xx in Safe Mode (0400:C359, "Harmony
+     * Bootloader") takes reports of its own size: 8 bytes, from its
+     * descriptor when that can be read. Every other remote, and a boot block
+     * whose descriptor says 64, is sent 64 bytes, as always.
      */
-    out_len = USB_PACKET_LENGTH;
-    if (hid_info.prod == "Harmony Bootloader") {
+    if (hid_info.vid == NATIONAL_VID && hid_info.pid == NATIONAL_PID
+        && hid_info.prod == "Harmony Bootloader") {
 #ifdef _WIN32
         /*
          * Windows gives hidapi a descriptor rebuilt from its own parse, and
@@ -250,15 +252,19 @@ int FindRemote(THIDINFO &hid_info)
          */
         out_len = 8;
 #else
-        size_t len = output_report_length(h_dev);
-        out_len = (len && len < USB_PACKET_LENGTH) ? len : 8;
+        const size_t len = output_report_length(h_dev);
+        if (len == 0)
+            out_len = 8;        // unreadable (hidapi < 0.14): the 6xx/7xx size
+        else if (len < USB_PACKET_LENGTH)
+            out_len = len;
 #endif
     }
-    hid_info.orl = out_len;
-    hid_info.irl = USB_PACKET_LENGTH;
-    if (out_len != USB_PACKET_LENGTH)
+    if (out_len != USB_PACKET_LENGTH) {
+        hid_info.orl = out_len;
+        hid_info.irl = USB_PACKET_LENGTH;
         debug("%s: output reports of %u bytes", hid_info.prod.c_str(),
               (unsigned int)out_len);
+    }
 
     return 0;
 }
