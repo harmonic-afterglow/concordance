@@ -1138,7 +1138,14 @@ int LearnIRInnerLoop(uint32_t *freq, uint32_t **ir_signal,
     while ((err == 0) && (t_off < IR_LEARN_DONE_TIMEOUT * 1000)) {
         if ((err = HID_ReadReport(rsp, ir_word ?
             IR_LEARN_DONE_TIMEOUT : IR_LEARN_START_TIMEOUT))) {
-            err = LC_ERROR_READ;
+            /*
+             * Nothing at all before IR_LEARN_START_TIMEOUT is no key pressed,
+             * not a broken link: say so, as the 900/1100 path does. A timeout
+             * is 1 from hidapi and -ETIMEDOUT from libusb.
+             */
+            const bool timed_out = (err == 1) || (err == -ETIMEDOUT);
+            err = (timed_out && ir_word == 0) ?
+                LC_ERROR_IR_TIMEOUT : LC_ERROR_READ;
             break;
         }
         const uint8_t r = rsp[0] & COMMAND_MASK;
