@@ -1118,6 +1118,19 @@ static const char *config_ftp_password(uint8_t skin)
     }
 }
 
+/*
+ * A Harmony 1000 (skins 49, 52 and 53) answers for region 5, the chip that
+ * sends its infrared, through a driver that ends for good when the remote was
+ * started without extracted/SsIr.bin - what a failed write leaves. The remote
+ * then waits two minutes for it and answers nothing meanwhile, so it could not
+ * be identified, nor a good configuration written. The version is not needed.
+ */
+static bool AnswersForRegion(uint32_t skin, uint8_t region)
+{
+    return region != REGION_PIC_REGION
+        || (skin != 49 && skin != 52 && skin != 53);
+}
+
 int CRemoteZ_Base::GetIdentity(TRemoteInfo &ri, THIDINFO &hid, lc_callback cb,
                                void *cb_arg, uint32_t cb_stage)
 {
@@ -1283,6 +1296,10 @@ int CRemoteZ_Base::GetIdentity(TRemoteInfo &ri, THIDINFO &hid, lc_callback cb,
             ri.region_ids[r] = rn;
             ri.region_versions[r] = new char[8];
             ri.region_versions[r][0] = '\0';
+            if (!AnswersForRegion(ri.skin, rn)) {
+                debug("not asking a Harmony 1000 for its version");
+                continue;
+            }
             if ((err = ask(COMMAND_GET_REGION_VERSION, 3, rv, rgv, 1, rp)) > 0)
                 return err;
             if (err == 0)
