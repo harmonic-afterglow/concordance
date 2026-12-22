@@ -22,6 +22,7 @@
 #ifndef REMOTE_H
 #define REMOTE_H
 
+#include <vector>
 #include "lc_internal.h"
 #include "libconcord.h"
 
@@ -366,6 +367,8 @@ protected:
     virtual int ParseParams(uint32_t len, uint8_t *data,
         TParamList &pl)=0;
     virtual uint16_t GetWord(uint8_t *x)=0;
+    /* as GetIdentity() found it; 0 before that */
+    uint32_t skin = 0;
     virtual int ReadRegion(uint8_t region, uint32_t &len, uint8_t *rd,
         lc_callback cb, void *cb_arg, uint32_t cb_stage)=0;
 
@@ -453,6 +456,8 @@ class CRemoteZ_USBNET : public CRemoteZ_Base
 protected:
     int ir_learn_mode = LC_LEARN_SINGLE;
     uint32_t ir_stream_timeout_ms = 1000;
+    /* limit for one Read(); 0 leaves it to the transport */
+    unsigned int read_limit_ms = 0;
 
     int TCPSendAndCheck(uint8_t cmd, uint32_t len=0, uint8_t *data=NULL);
     virtual int Write(uint8_t typ, uint8_t cmd, uint32_t len=0,
@@ -471,6 +476,15 @@ protected:
     virtual int ReadIrStream(uint32_t *freq, uint32_t **ir_signal,
             uint32_t *ir_signal_length, lc_callback cb, void *cb_arg,
             uint32_t cb_stage);
+    /* Harmony 1000: see remote_z.cpp */
+    int LearnAsk(uint8_t cmd, const std::vector<uint8_t> &params,
+        std::vector<uint8_t> &reply);
+    int LearnIR1000(uint32_t *freq, uint32_t **ir_signal,
+        uint32_t *ir_signal_length, lc_callback cb, void *cb_arg,
+        uint32_t cb_stage);
+    int ReadIr1000(uint32_t *freq, std::vector<uint32_t> &signal,
+        lc_callback cb, void *cb_arg, uint32_t cb_stage);
+    int LeaveLearning1000();
 
 public:
     CRemoteZ_USBNET() {};

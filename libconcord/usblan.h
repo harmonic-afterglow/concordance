@@ -30,7 +30,8 @@ int InitializeUsbLan(void);
 int ShutdownUsbLan(void);
 int FindUsbLanRemote(void);
 int UsbLan_Write(unsigned int len, uint8_t *data);
-int UsbLan_Read(unsigned int &len, uint8_t *data);
+/* timeout_ms 0: as long as the transport waits by itself. */
+int UsbLan_Read(unsigned int &len, uint8_t *data, unsigned int timeout_ms = 0);
 int GetXMLUserRFSetting(char **data);
 
 /*

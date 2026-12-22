@@ -20,6 +20,7 @@
  */
 
 #include <string.h>
+#include <algorithm>
 #ifndef _WIN32
 #include <unistd.h>                 // sleep(), for the READ_REGION busy wait
 #endif
@@ -320,7 +321,7 @@ int CRemoteZ_USBNET::Read(uint8_t &status, uint32_t &len, uint8_t *data)
     uint8_t buf[1600];
     len = sizeof(buf);
     int err;
-    if ((err = UsbLan_Read(len, buf))) {
+    if ((err = UsbLan_Read(len, buf, read_limit_ms))) {
         debug("no reply (error %d)", err);
         return err;
     }
@@ -640,6 +641,11 @@ int CRemoteZ_USBNET::SetTime(const TRemoteInfo &ri, const THarmonyTime &ht,
 }
 
 
+static bool IsHarmony1000(uint32_t skin)
+{
+    return skin == 49 || skin == 52 || skin == 53;
+}
+
 int CRemoteZ_USBNET::SetIrMode(int mode, uint32_t stream_timeout_ms)
 {
   if (mode == LC_LEARN_SINGLE || mode == LC_LEARN_STREAM) {
@@ -660,6 +666,10 @@ int CRemoteZ_USBNET::LearnIR(uint32_t *freq, uint32_t **ir_signal,
     *freq = 0;
     *ir_signal_length = 0;
     *ir_signal = nullptr;
+
+    if (IsHarmony1000(skin))
+        return LearnIR1000(freq, ir_signal, ir_signal_length, cb, cb_arg,
+                           cb_stage);
 
     if ((err = SendLearnStart())) {
         debug("Failed starting learn mode");
@@ -684,6 +694,201 @@ int CRemoteZ_USBNET::LearnIR(uint32_t *freq, uint32_t **ir_signal,
         return err;
     }
 
+    return 0;
+}
+
+/*
+ * Learning on a Harmony 1000 (skins 49, 52 and 53).
+ *
+ * The commands and their replies are the 900's, but behind them is another
+ * program: the 900 times the infrared itself, the 1000 collects what a second
+ * chip measures. From its firmware (rocks, 49.5.0):
+ * - LEARNIR_SINGLE hands out the next four words. It never says that they are
+ *   the last, as a 900 does at the first gap of 65 ms: the end has to be seen
+ *   in the data. It waits ten seconds at most, then answers "timeout".
+ * - Nothing is handed out while fewer than 192 bytes are waiting. A single
+ *   press is shorter; what follows it, the silence, pushes it out.
+ * - LEARNIR_STREAM is not used: it waits for its 192 bytes without any limit,
+ *   and while it waits the remote does not hear the command to stop.
+ * - LEARNIR_DONE only clears up. LEARNIR_STOP switches the chip and the
+ *   receiver off and has to come first; without it the receiver runs on with
+ *   nobody to empty it.
+ * - It does one thing at a time, so a cancel waits for the answer under way.
+ * Silence is a pair of words whose first, the mark, is 0.
+ */
+static const unsigned int LEARN_1000_REPLY_MS = 20000;  // it waits 10 s itself
+static const unsigned int LEARN_1000_START_MS = 10000;  // for a key press
+static const unsigned int LEARN_1000_TOTAL_MS = 30000;
+// A held key repeats: this much of it is plenty.
+static const uint64_t LEARN_1000_ENOUGH_US = 2000000;
+// Without the silence behind it the end of a signal stays in the remote. This
+// much of a held key has its code whole all the same; less may be cut short.
+static const uint64_t LEARN_1000_WHOLE_US = 500000;
+
+/* One request and its own reply, whatever else is still on its way. */
+int CRemoteZ_USBNET::LearnAsk(uint8_t cmd, const std::vector<uint8_t> &params,
+                              std::vector<uint8_t> &reply)
+{
+    std::vector<uint8_t> req(params);
+    uint8_t rsp[USBNET_REPLY_ROOM];
+    unsigned int len;
+    uint8_t status;
+
+    if (Write(TYPE_REQUEST, cmd, req.size(), req.data())) {
+        debug("Failed to write to remote");
+        return LC_ERROR_WRITE;
+    }
+    // At most one reply can be late: that of a request given up.
+    for (int late = 0; late < 2; late++) {
+        if (Read(status, len, rsp) || len == 0) {
+            debug("Failed to read from remote");
+            return LC_ERROR_READ;
+        }
+        if (len >= 2 && rsp[1] == cmd) {
+            reply.assign(rsp, rsp + len);
+            return 0;
+        }
+    }
+    return LC_ERROR_INVALID_DATA_FROM_REMOTE;
+}
+
+/* STOP, then DONE - both whatever happens, for a remote left learning sends no
+ * infrared. "Not learning" (status 9) is as good as an OK. */
+int CRemoteZ_USBNET::LeaveLearning1000()
+{
+    static const uint8_t NOT_LEARNING = 0x09;
+    static const uint8_t cmds[] = { COMMAND_LEARNIR_STOP,
+                                    COMMAND_LEARNIR_DONE };
+    remote_z::Stop stop;
+    int err = 0;
+
+    for (uint8_t cmd : cmds) {
+        std::vector<uint8_t> reply;
+        int e = LearnAsk(cmd, stop.get(), reply);
+        if (!e && (reply.size() < 3 || (reply[2] != STATUS_OK &&
+                                        reply[2] != NOT_LEARNING))) {
+            debug("learning: %02X refused", cmd);
+            e = LC_ERROR_INVALID_DATA_FROM_REMOTE;
+        }
+        if (e && !err)
+            err = e;
+    }
+    return err;
+}
+
+int CRemoteZ_USBNET::ReadIr1000(uint32_t *freq, std::vector<uint32_t> &signal,
+                                lc_callback cb, void *cb_arg,
+                                uint32_t cb_stage)
+{
+    const auto t_start = chrono::steady_clock::now();
+    const bool stream = (ir_learn_mode == LC_LEARN_STREAM);
+    // A stream is what was heard in its time; the last of it takes about a
+    // second and a half to come through.
+    const uint64_t enough_us = stream ?
+        static_cast<uint64_t>(ir_stream_timeout_ms) * 1000 :
+        LEARN_1000_ENOUGH_US;
+    const uint64_t total_ms = stream ?
+        static_cast<uint64_t>(ir_stream_timeout_ms) + 2000 :
+        LEARN_1000_TOTAL_MS;
+    uint64_t heard_us = 0;
+    int cb_count = 0;
+
+    for (;;) {
+        if (lc_cancelled())
+            return LC_ERROR_CANCELLED;
+        const uint64_t ms = chrono::duration_cast<chrono::milliseconds>(
+            chrono::steady_clock::now() - t_start).count();
+        if (signal.empty() && ms > LEARN_1000_START_MS)
+            return LC_ERROR_IR_TIMEOUT;
+        if (!signal.empty() && (ms > total_ms || heard_us >= enough_us))
+            return 0;
+
+        remote_z::Single chunk;
+        std::vector<uint8_t> reply;
+        int err = LearnAsk(COMMAND_LEARNIR_SINGLE, chunk.get(), reply);
+        if (err)
+            return lc_cancelled() ? LC_ERROR_CANCELLED : err;
+        const auto ret = chunk.addChunk(reply, false);
+        if (ret == remote_z::Single::Status::ERR_TIMEOUT) {
+            // Nothing for ten seconds: nobody pressed a key, or that was all.
+            if (lc_cancelled())
+                return LC_ERROR_CANCELLED;
+            if (signal.empty())
+                return LC_ERROR_IR_TIMEOUT;
+            if (stream || heard_us >= LEARN_1000_WHOLE_US)
+                return 0;
+            debug("learning: the end of the signal did not come");
+            return LC_ERROR_INVALID_DATA_FROM_REMOTE;
+        }
+        if (ret != remote_z::Single::Status::OK &&
+            ret != remote_z::Single::Status::DONE) {
+            debug("Incorrect response type from remote (%d)", (int)ret);
+            return LC_ERROR_INVALID_DATA_FROM_REMOTE;
+        }
+
+        const auto &w = chunk.getPayload();     // always four words
+        size_t at = 0;
+        if (signal.empty()) {
+            // The start: ?, first mark, its carrier cycles, first mark + gap.
+            if (w[1] == 0)
+                continue;                       // silence before the first key
+            *freq = static_cast<uint32_t>(
+                static_cast<uint64_t>(w[2]) * 1000000 / w[1]);
+            signal.push_back(w[1]);
+            signal.push_back(w[3] > w[1] ? w[3] - w[1] : 0);
+            heard_us = w[1] + signal.back();
+            at = w.size();
+        }
+        for (; at + 1 < w.size(); at += 2) {
+            const uint32_t mark = w[at], both = w[at + 1];
+            const uint32_t gap = both > mark ? both - mark : 0;
+            heard_us += mark + gap;
+            if (mark == 0) {
+                signal.back() += gap;           // the gap goes on
+                // One press ends where a 900 ends it: at the first gap of
+                // 65 ms, the longest one pair can hold.
+                if (!stream)
+                    return 0;
+            } else {
+                signal.push_back(mark);
+                signal.push_back(gap);
+            }
+        }
+        if (cb) {
+            cb(cb_stage, cb_count++, signal.size(), 0,
+               LC_CB_COUNTER_TYPE_STEPS, cb_arg, NULL);
+        }
+    }
+}
+
+int CRemoteZ_USBNET::LearnIR1000(uint32_t *freq, uint32_t **ir_signal,
+                                 uint32_t *ir_signal_length, lc_callback cb,
+                                 void *cb_arg, uint32_t cb_stage)
+{
+    std::vector<uint32_t> signal;
+
+    if (lc_cancelled())
+        return LC_ERROR_CANCELLED;
+
+    read_limit_ms = LEARN_1000_REPLY_MS;
+    // A start that failed may have left it learning all the same.
+    int err = SendLearnStart();
+    if (!err)
+        err = ReadIr1000(freq, signal, cb, cb_arg, cb_stage);
+    const int left = LeaveLearning1000();
+    read_limit_ms = 0;
+    if (left)
+        debug("Failed stopping learn mode");
+    if (!err)
+        err = left;
+    if (err) {
+        *freq = 0;
+        return err;
+    }
+
+    *ir_signal_length = signal.size();
+    *ir_signal = new uint32_t[signal.size()];
+    copy(signal.begin(), signal.end(), *ir_signal);
     return 0;
 }
 
@@ -1127,8 +1332,7 @@ static const char *config_ftp_password(uint8_t skin)
  */
 static bool AnswersForRegion(uint32_t skin, uint8_t region)
 {
-    return region != REGION_PIC_REGION
-        || (skin != 49 && skin != 52 && skin != 53);
+    return region != REGION_PIC_REGION || !IsHarmony1000(skin);
 }
 
 int CRemoteZ_Base::GetIdentity(TRemoteInfo &ri, THIDINFO &hid, lc_callback cb,
@@ -1164,7 +1368,7 @@ int CRemoteZ_Base::GetIdentity(TRemoteInfo &ri, THIDINFO &hid, lc_callback cb,
     ri.fw_ver_major = GetWord(pl.p[3]);
     ri.fw_ver_minor = GetWord(pl.p[4]);
     ri.fw_type = *pl.p[5];
-    ri.skin = GetWord(pl.p[6]);
+    ri.skin = skin = GetWord(pl.p[6]);
     const unsigned int hw = GetWord(pl.p[7]);
     ri.hw_ver_major = hw >> 8;        // ???
     ri.hw_ver_minor = (hw >> 4) & 0x0F;    // ???

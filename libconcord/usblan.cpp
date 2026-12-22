@@ -273,11 +273,12 @@ int UsbLan_Write(unsigned int len, uint8_t *data)
 }
 
 
-int UsbLan_Read(unsigned int &len, uint8_t *data)
+int UsbLan_Read(unsigned int &len, uint8_t *data, unsigned int timeout_ms)
 {
 #ifdef HAVE_USBNET_LINK
     if (transport == TRANSPORT_LINK) {
-        int err = UsbNetLink_Recv(link_conn, data, len, link_recv_timeout_ms);
+        int err = UsbNetLink_Recv(link_conn, data, len,
+            timeout_ms ? timeout_ms : link_recv_timeout_ms);
         if (err) {
             len = 0;
             return err;
@@ -286,6 +287,19 @@ int UsbLan_Read(unsigned int &len, uint8_t *data)
         return 0;
     }
 #endif
+    if (timeout_ms) {
+        fd_set rset;
+        FD_ZERO(&rset);
+        FD_SET(sock, &rset);
+        struct timeval tv;
+        tv.tv_sec = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        if (select(sock+1, &rset, NULL, NULL, &tv) <= 0) {
+            debug("nothing received in %u ms", timeout_ms);
+            len = 0;
+            return LC_ERROR_OS_NET;
+        }
+    }
     int err = recv(sock, reinterpret_cast<char*>(data), len, 0);
 
     if (err == SOCKET_ERROR) {

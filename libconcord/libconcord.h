@@ -550,6 +550,11 @@ void delete_key_names(char **key_names, uint32_t key_names_length);
  * - Stream: Remote records IR data for the time given in _timeout_ms_
  *   Any data within this window is returned, including silence. Data
  *   before the first reception is dropped.
+ *
+ * A Harmony 1000 is learned from in its own way (remote_z.cpp): Single ends at
+ * the first gap of 65 ms or after two seconds of a held key. libconcord has to
+ * know it is one: call get_identity first in the session, or it is asked as a
+ * 900 is, which on a 1000 does not end.
  */
 int set_learning_mode(int mode, uint32_t timeout_ms);
 
