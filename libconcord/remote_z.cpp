@@ -1143,6 +1143,14 @@ int CRemoteZ_USBNET::ReadIrStream(uint32_t *freq, uint32_t **ir_signal,
     return 0;
 }
 
+/*
+ * How long a remote may take to begin a region: longer than any other reply, for
+ * it gets the whole region ready first. An 1100 took over 30 s for its 3.4 MB
+ * region 14. Only this one reply is waited for so long, so that a remote gone
+ * quiet anywhere else is still noticed as soon as before.
+ */
+static const unsigned int REGION_READY_MS = 180000;
+
 int CRemoteZ_USBNET::ReadRegion(uint8_t region, uint32_t &rgn_len, uint8_t *rd,
                                 lc_callback cb, void *cb_arg, uint32_t cb_stage)
 {
@@ -1165,7 +1173,11 @@ int CRemoteZ_USBNET::ReadRegion(uint8_t region, uint32_t &rgn_len, uint8_t *rd,
             debug("Failed to write to remote");
             return LC_ERROR_WRITE;
         }
-        if ((err = Read(status, rlen, rsp))) {
+        const unsigned int usual_limit_ms = read_limit_ms;
+        read_limit_ms = REGION_READY_MS;
+        err = Read(status, rlen, rsp);
+        read_limit_ms = usual_limit_ms;
+        if (err) {
             debug("Failed to read to remote");
             return LC_ERROR_READ;
         }
