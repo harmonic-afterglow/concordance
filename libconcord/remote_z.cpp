@@ -1611,6 +1611,10 @@ int CRemoteZ_HID::ReadRegion(uint8_t region, uint32_t &rgn_len, uint8_t *rd,
         return LC_ERROR;
     }
 
+    /* A transfer that stopped part-way left this set, and the next one would
+       then answer the SYN as if it were in the middle of the last. */
+    SYN_ACKED = false;
+
     /* Look for a SYN packet */
     debug("Looking for syn");
     if ((err = TCP_Read(status, rlen, rsp))) {
@@ -1934,6 +1938,10 @@ int CRemoteZ_HID::UpdateConfig(const uint32_t len, const uint8_t *wr,
     }
     cb(LC_CB_STAGE_INITIALIZE_UPDATE, cb_count++, 1, 4,
        LC_CB_COUNTER_TYPE_STEPS, cb_arg, NULL);
+
+    /* A transfer that stopped part-way left this set, and the next one would
+       then answer the SYN as if it were in the middle of the last. */
+    SYN_ACKED = false;
 
     /* Look for a SYN packet */
     debug("Looking for syn");
