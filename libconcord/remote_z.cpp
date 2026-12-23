@@ -1431,9 +1431,11 @@ int CRemoteZ_Base::GetIdentity(TRemoteInfo &ri, THIDINFO &hid, lc_callback cb,
         return 0;
     }
 
-    // Get the User Config Region to find the config bytes used.
+    // Get the User Config Region to find the config bytes used. The remote
+    // sends all of it, which takes as long as reading it does: the bytes are
+    // reported, where the two steps above had left "done" standing.
     if ((err = ReadRegion(REGION_USER_CONFIG, ri.config_bytes_used, NULL,
-                          NULL, NULL, 0))) {
+                          cb, cb_arg, cb_stage))) {
         if (err != LC_ERROR_UNSUPP)
             return err;
         // Refused, not lost: the remote answered, so it is still in step and

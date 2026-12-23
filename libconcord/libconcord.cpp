@@ -1114,7 +1114,7 @@ int read_config_from_remote(uint8_t **out, uint32_t *size, lc_callback cb,
             debug("config changed size; measuring it again");
             if ((err = ((CRemoteZ_USBNET*)rmt)->ReadRegion(
                           REGION_USER_CONFIG, ri.config_bytes_used, NULL,
-                          NULL, NULL, 0))) {
+                          cb, cb_arg, LC_CB_STAGE_GET_IDENTITY))) {
                 return LC_ERROR_READ;
             }
         }
