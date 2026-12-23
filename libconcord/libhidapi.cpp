@@ -143,6 +143,7 @@ void ShutdownUSB()
     if (h_dev) {
         hid_close(h_dev);
     }
+    h_dev = NULL;       // a second shutdown must not close it again
 }
 
 static bool is_harmony_ids(unsigned int vid, unsigned int pid)
